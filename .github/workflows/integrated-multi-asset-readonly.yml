@@ -124,15 +124,24 @@ jobs:
           accepted_candidates = [item for item in candidates if item.get("accepted_by_router")]
           allocations = research.get("allocations") or []
           crypto_candidates = (crypto.get("position_review_candidates") or [])
-          crypto_rejections = crypto.get("rejected_signals") or crypto.get("rejections") or {}
-          crypto_skipped = crypto.get("skipped_signals") or {}
+          crypto_rejections = crypto.get("rejections") or {}
+          crypto_skipped = crypto.get("position_review_skipped") or {}
           crypto_bars = crypto.get("bars_processed", 0)
+          funnel = research.get("routing_funnel") or {}
+          attribution = report.get("position_evidence_attribution_diagnostics") or []
 
           summary.extend([
               "",
               "### Securities research diagnostics",
               "- Rejection reasons: " + (", ".join(f"{k}={v}" for k, v in sorted(rejection_counts.items())) or "none"),
               "- Skipped-signal reasons: " + (", ".join(f"{k}={v}" for k, v in sorted(skipped_counts.items())) or "none"),
+              "- Routing funnel: " + (
+                  f"scan={funnel.get('scan_candidates', len(candidates))}; "
+                  f"blocked_by_open_position_or_pending={funnel.get('blocked_existing_position_or_pending', 'not exposed')}; "
+                  f"daily_loss_halted={funnel.get('daily_loss_halted', 'not exposed')}; "
+                  f"router_accepted={funnel.get('router_accepted', len(accepted_candidates))}; "
+                  f"router_rejected={funnel.get('router_rejected', len(rejected))}"
+              ),
               "- Accepted candidates:",
           ])
           if accepted_candidates:
@@ -160,11 +169,15 @@ jobs:
               "### Crypto research diagnostics",
               f"- Bars processed: {crypto_bars}",
               f"- Position-review candidate evidence records: {len(crypto_candidates)}",
-              f"- Crypto skipped-signal reasons: " + (
-                  ", ".join(f"{k}={v}" for k, v in sorted(Counter(str(v) for v in crypto_skipped.values()).items()))
-                  if crypto_skipped else "not exposed by runner"
+              f"- Crypto latest-bar skipped reasons: " + (
+                  ", ".join(f"{k}={v}" for k, v in sorted(crypto_skipped.items()))
+                  if crypto_skipped else "none"
               ),
-              f"- Crypto rejection diagnostics: {len(crypto_rejections)} records"
+              f"- Crypto replay rejection reasons: " + (
+                  ", ".join(f"{k}={v}" for k, v in sorted(Counter(str(v) for v in crypto_rejections.values()).items()))
+                  if crypto_rejections else "none"
+              ),
+              f"- Crypto replay rejection records: {len(crypto_rejections)}"
           ])
 
           summary.extend([
@@ -182,10 +195,17 @@ jobs:
                   + str(sum(1 for item in candidates + crypto_candidates
                             if str(item.get("symbol", "")).upper() == "CVX"))
               )
-              summary.append(
-                  "- The report does not expose fill-to-strategy attribution, so it cannot yet distinguish "
-                  "no matching strategy candidate from ambiguous/malformed evidence. No HOLD/EXIT is inferred."
-              )
+              cvx_attr = next((item for item in attribution if str(item.get("symbol", "")).upper() == "CVX"), None)
+              if cvx_attr:
+                  summary.append(
+                      "- Fill attribution: status=" + str(cvx_attr.get("status"))
+                      + "; active buy fills=" + str(cvx_attr.get("active_buy_fill_count"))
+                      + "; fill strategies=" + (", ".join(cvx_attr.get("fill_strategies", [])) or "missing")
+                      + "; matching strategy candidates=" + str(cvx_attr.get("matching_strategy_candidate_count"))
+                  )
+              else:
+                  summary.append("- Fill attribution diagnostics: not exposed")
+              summary.append("- No HOLD/EXIT is inferred; review remains advisory and fail-closed.")
           else:
               summary.append("- CVX was not present in the position review output.")
 
