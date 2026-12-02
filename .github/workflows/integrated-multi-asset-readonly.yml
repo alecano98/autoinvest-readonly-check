@@ -1,0 +1,120 @@
+name: AutoInvest integrated multi-asset read-only validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autoinvest-shared-paper-ledger
+  cancel-in-progress: false
+
+jobs:
+  integrated-dry-run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout private AutoInvest feature branch
+        uses: actions/checkout@v4
+        with:
+          repository: alecano98/autoinvest
+          ref: feat/unbounded-paper-positions
+          token: ${{ secrets.AUTOINVEST_SOURCE_READ_TOKEN }}
+          path: source
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        working-directory: source
+        run: python -m pip install -r requirements.txt
+
+      - name: Run integrated paper cycle in read-only mode
+        working-directory: source
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          AUTOINVEST_COST_SCHEDULE_JSON: ${{ secrets.AUTOINVEST_COST_SCHEDULE_JSON }}
+          AUTOINVEST_CRYPTO_COST_SCHEDULE_JSON: ${{ secrets.AUTOINVEST_CRYPTO_COST_SCHEDULE_JSON }}
+          AUTOINVEST_CRYPTO_LOOKBACK_DAYS: "120"
+          AUTOINVEST_SYMBOLS: "SPY,QQQ,IWM,DIA,EFA,EEM,VEA,VWO,VGK,EWJ,EWQ,EWU,EWG,EWZ,FXI,INDA,EWC,EWA,TLT,IEF,SHY,LQD,HYG,AGG,BND,TIP,EMB,BIL,SGOV,GLD,SLV,DBC,PDBC,XLK,XLF,XLI,XLV,XLP,XLY,XLE,XLU,XLRE,AAPL,MSFT,AMZN,GOOGL,META,NVDA,JPM,BAC,WFC,GS,V,MA,UNH,JNJ,ABBV,PFE,XOM,CVX,CAT,DE,HON,GE,UPS,COST,WMT,HD,MCD,KO,PEP,DIS,NFLX,CRM,ORCL,CSCO,INTC,AMD,QCOM,TXN,NKE,TGT"
+          AUTOINVEST_START_DATE: "2016-01-01"
+          ALPACA_DATA_FEED: "iex"
+          PYTHONPATH: "."
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/autoinvest-integrated"
+          set +e
+          python scripts/run_integrated_daily_paper_supabase.py \
+            --start-date "$AUTOINVEST_START_DATE" \
+            --feed "$ALPACA_DATA_FEED" \
+            > "$RUNNER_TEMP/autoinvest-integrated/report.json" \
+            2> "$RUNNER_TEMP/autoinvest-integrated/runner-stderr.log"
+          runner_status=$?
+          set -e
+          if [ "$runner_status" -ne 0 ]; then
+            echo "::group::Runner stderr (last 160 lines)"
+            tail -n 160 "$RUNNER_TEMP/autoinvest-integrated/runner-stderr.log" || true
+            echo "::endgroup::"
+            exit "$runner_status"
+          fi
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          path = Path(os.environ["RUNNER_TEMP"], "autoinvest-integrated", "report.json")
+          report = json.loads(path.read_text(encoding="utf-8"))
+          crypto = report.get("crypto") or {}
+          checks = {
+              "daily_dry_run": report.get("mode") == "supabase_paper_dry_run",
+              "daily_not_persisted": report.get("daily_report_persisted_to_shared_ledger") is False,
+              "no_live_orders": report.get("live_orders_sent") is False,
+              "no_real_capital": report.get("real_capital_moved") is False,
+              "no_daily_commit": report.get("event_id") is None,
+              "no_crypto_commit": crypto.get("event_id") is None,
+              "crypto_dry_run": crypto.get("mode") == "supabase_crypto_paper_dry_run",
+              "same_daily_revision": report.get("source_revision") == report.get("committed_revision"),
+              "same_crypto_revision": crypto.get("source_revision") == crypto.get("committed_revision"),
+          }
+          if not all(checks.values()):
+              raise SystemExit("Read-only safety assertion failed: " + ", ".join(k for k, v in checks.items() if not v))
+
+          research = report.get("research_analysis") or {}
+          reviews = report.get("position_decision_review") or []
+          actions = {}
+          for item in reviews:
+              action = str(item.get("action", "UNKNOWN")).upper()
+              actions[action] = actions.get(action, 0) + 1
+
+          summary = [
+              "## Integrated multi-asset read-only validation",
+              f"- Source revision: {report.get('source_revision')}",
+              f"- Report completeness: {report.get('report_completeness', 'unknown')}",
+              f"- Securities sessions replayed: {len(report.get('processed_sessions', []))}",
+              f"- Research candidates / accepted: {len(research.get('candidates', []))} / {research.get('accepted_count', 0)}",
+              f"- Crypto bars processed: {crypto.get('bars_processed', 0)}",
+              f"- Open-position reviews: {len(reviews)}",
+              "- Review outcomes: " + (", ".join(f"{k}={v}" for k, v in sorted(actions.items())) if actions else "none"),
+              "- Supabase writes: none (dry-run assertions passed)",
+              "- Live orders: none",
+              "- Real capital movement: none",
+              "",
+              "### Position review diagnostics",
+          ]
+          summary.extend(
+              f"- {item.get('symbol', 'UNKNOWN')}: {item.get('action', 'UNKNOWN')} — "
+              f"{item.get('reason', 'no reason supplied')} "
+              f"(missing evidence: {', '.join(item.get('missing_evidence', [])) or 'none'})"
+              for item in reviews
+          )
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
+              output.write("\n".join(summary) + "\n")
+          print("Integrated report validated; only non-sensitive diagnostics were added to the Actions summary.")
+          PY
