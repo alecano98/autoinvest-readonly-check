@@ -137,7 +137,9 @@ jobs:
               "- Skipped-signal reasons: " + (", ".join(f"{k}={v}" for k, v in sorted(skipped_counts.items())) or "none"),
               "- Routing funnel: " + (
                   f"scan={funnel.get('scan_candidates', len(candidates))}; "
-                  f"blocked_by_open_position_or_pending={funnel.get('blocked_existing_position_or_pending', 'not exposed')}; "
+                  f"blocked_open_position={funnel.get('blocked_existing_position', 'not exposed')}; "
+                  f"blocked_pending_intent={funnel.get('blocked_pending_intent', 'not exposed')}; "
+                  f"blocked_union={funnel.get('blocked_existing_position_or_pending', 'not exposed')}; "
                   f"daily_loss_halted={funnel.get('daily_loss_halted', 'not exposed')}; "
                   f"router_accepted={funnel.get('router_accepted', len(accepted_candidates))}; "
                   f"router_rejected={funnel.get('router_rejected', len(rejected))}"
@@ -202,6 +204,17 @@ jobs:
                       + "; active buy fills=" + str(cvx_attr.get("active_buy_fill_count"))
                       + "; fill strategies=" + (", ".join(cvx_attr.get("fill_strategies", [])) or "missing")
                       + "; matching strategy candidates=" + str(cvx_attr.get("matching_strategy_candidate_count"))
+                  )
+                  cvx_strategies = cvx_attr.get("symbol_candidate_strategies") or []
+                  summary.append(
+                      "- CVX candidate strategy details: " + (
+                          ", ".join(
+                              f"{item.get('strategy')} ({item.get('timeframe')}; "
+                              f"gross_edge={item.get('has_gross_edge')}; "
+                              f"round_trip_cost={item.get('has_round_trip_cost')})"
+                              for item in cvx_strategies
+                          ) or "no CVX candidates"
+                      )
                   )
               else:
                   summary.append("- Fill attribution diagnostics: not exposed")
