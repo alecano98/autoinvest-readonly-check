@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout private AutoInvest feature branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           repository: alecano98/autoinvest
           ref: feat/unbounded-paper-positions
@@ -114,6 +114,81 @@ jobs:
               f"(missing evidence: {', '.join(item.get('missing_evidence', [])) or 'none'})"
               for item in reviews
           )
+
+          from collections import Counter
+          rejected = research.get("rejected_signals") or {}
+          skipped = research.get("skipped_signals") or {}
+          rejection_counts = Counter(str(reason) for reason in rejected.values())
+          skipped_counts = Counter(str(reason) for reason in skipped.values())
+          candidates = research.get("candidates") or []
+          accepted_candidates = [item for item in candidates if item.get("accepted_by_router")]
+          allocations = research.get("allocations") or []
+          crypto_candidates = (crypto.get("position_review_candidates") or [])
+          crypto_rejections = crypto.get("rejected_signals") or crypto.get("rejections") or {}
+          crypto_skipped = crypto.get("skipped_signals") or {}
+          crypto_bars = crypto.get("bars_processed", 0)
+
+          summary.extend([
+              "",
+              "### Securities research diagnostics",
+              "- Rejection reasons: " + (", ".join(f"{k}={v}" for k, v in sorted(rejection_counts.items())) or "none"),
+              "- Skipped-signal reasons: " + (", ".join(f"{k}={v}" for k, v in sorted(skipped_counts.items())) or "none"),
+              "- Accepted candidates:",
+          ])
+          if accepted_candidates:
+              summary.extend(
+                  f"  - {item.get('symbol')} / {item.get('strategy')} ({item.get('timeframe')}): "
+                  f"net edge={item.get('expected_net_edge_bps')} bps; "
+                  f"confidence support={item.get('confidence_support_score')}; "
+                  f"risk={item.get('risk_score')}; liquidity={item.get('liquidity_score')}"
+                  for item in accepted_candidates
+              )
+          else:
+              summary.append("  - none")
+          summary.append("- Proposed allocations (not executed):")
+          if allocations:
+              summary.extend(
+                  f"  - {item.get('symbol')} / {item.get('strategy')}: "
+                  f"EUR {item.get('amount_eur')} (ranking score={item.get('ranking_score')})"
+                  for item in allocations
+              )
+          else:
+              summary.append("  - none")
+
+          summary.extend([
+              "",
+              "### Crypto research diagnostics",
+              f"- Bars processed: {crypto_bars}",
+              f"- Position-review candidate evidence records: {len(crypto_candidates)}",
+              f"- Crypto skipped-signal reasons: " + (
+                  ", ".join(f"{k}={v}" for k, v in sorted(Counter(str(v) for v in crypto_skipped.values()).items()))
+                  if crypto_skipped else "not exposed by runner"
+              ),
+              f"- Crypto rejection diagnostics: {len(crypto_rejections)} records"
+          ])
+
+          summary.extend([
+              "",
+              "### CVX evidence investigation",
+          ])
+          cvx = next((item for item in reviews if str(item.get("symbol", "")).upper() == "CVX"), None)
+          if cvx:
+              summary.append(
+                  "- CVX review is fail-closed. Missing fields: "
+                  + (", ".join(cvx.get("missing_evidence", [])) or "none")
+              )
+              summary.append(
+                  "- Matching research candidate records for CVX: "
+                  + str(sum(1 for item in candidates + crypto_candidates
+                            if str(item.get("symbol", "")).upper() == "CVX"))
+              )
+              summary.append(
+                  "- The report does not expose fill-to-strategy attribution, so it cannot yet distinguish "
+                  "no matching strategy candidate from ambiguous/malformed evidence. No HOLD/EXIT is inferred."
+              )
+          else:
+              summary.append("- CVX was not present in the position review output.")
+
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
               output.write("\n".join(summary) + "\n")
           print("Integrated report validated; only non-sensitive diagnostics were added to the Actions summary.")
